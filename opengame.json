@@ -1,0 +1,10 @@
+{
+  "$schema": "https://opengame.io/schema/opengame.json",
+  "title": "Ironfall Arena",
+  "tagline": "auto",
+  "description": "A 3D arena fighter where gravity flips mid-fight. First to three rounds wins, against AI or a friend on the same keyboard.",
+  "genre": "fighting",
+  "kind": "game",
+  "controls": "auto",
+  "players": "auto"
+}

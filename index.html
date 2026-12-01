@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ironfall Arena — 3D Arena Fighter</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<canvas id="game"></canvas>
+
+<!-- HUD -->
+<div id="hud" class="hidden">
+  <div id="hud-top">
+    <div class="fighter-hud left">
+      <div class="hud-name"><span id="name0">FERRO</span> <span id="pips0" class="pips"></span></div>
+      <div class="bar hp"><div id="hp0" class="fill hp-fill"></div></div>
+      <div class="bar meter"><div id="meter0" class="fill meter-fill"></div></div>
+    </div>
+    <div id="timer-wrap">
+      <div id="timer">60</div>
+      <div id="round-label">ROUND 1</div>
+      <div id="flip-wrap"><div id="flipbar" class="fill flip-fill"></div></div>
+      <div id="flip-hint">Meter full to flip gravity</div>
+    </div>
+    <div class="fighter-hud right">
+      <div class="hud-name"><span id="pips1" class="pips"></span> <span id="name1">SLAG</span></div>
+      <div class="bar hp"><div id="hp1" class="fill hp-fill"></div></div>
+      <div class="bar meter"><div id="meter1" class="fill meter-fill"></div></div>
+    </div>
+  </div>
+  <div id="diff-label">VS CPU · NORMAL</div>
+  <div id="fps">60 FPS</div>
+  <div id="hint">WASD move · Space jump · J light · K heavy · L dash · Shift block · E flip</div>
+</div>
+
+<div id="banner" class="hidden"></div>
+<div id="toast" class="hidden"></div>
+
+<!-- Main menu -->
+<div id="menu" class="screen">
+  <h1>IRONFALL<br>ARENA</h1>
+  <p class="tagline">FLIP GRAVITY. FIGHT IN 3D.</p>
+  <p class="sub">A 3D arena fighter. First to 3 rounds wins. Gravity reverses every 10 seconds — and on a full meter.</p>
+  <div class="btn-col">
+    <button id="btn-easy" class="btn">Vs CPU — Easy</button>
+    <button id="btn-normal" class="btn primary">Vs CPU — Normal</button>
+    <button id="btn-hard" class="btn">Vs CPU — Hard</button>
+    <button id="btn-2p" class="btn">2 Players — local</button>
+    <button id="btn-howto" class="btn ghost">How to Play</button>
+  </div>
+  <button id="btn-mute" class="btn small ghost">Sound: on</button>
+  <p class="foot">No account. No ads. Free to play.</p>
+</div>
+
+<!-- How to play -->
+<div id="howto" class="screen hidden">
+  <h2>HOW TO PLAY</h2>
+  <div class="howto-grid">
+    <div>
+      <h3>Player 1</h3>
+      <p>WASD — move<br>Space — jump<br>J — light attack<br>K — heavy attack<br>L — dash<br>Shift (hold) — block<br>E — gravity flip (full meter)</p>
+    </div>
+    <div>
+      <h3>Player 2 (local)</h3>
+      <p>Arrows — move<br>Enter — jump<br>, — light attack<br>. — heavy attack<br>/ — dash<br>Right Shift (hold) — block<br>0 — gravity flip (full meter)</p>
+    </div>
+  </div>
+  <p>Esc / P — pause &nbsp;·&nbsp; M — mute</p>
+  <p>Gravity flips every 10 seconds. Fighters fall to the ceiling and keep fighting upside down. Spike strips along the edges hurt on both surfaces. First to 3 rounds wins; 60-second rounds.</p>
+  <button id="btn-howto-close" class="btn primary">Back</button>
+</div>
+
+<!-- Pause -->
+<div id="pause" class="screen hidden">
+  <h2>PAUSED</h2>
+  <div class="btn-col">
+    <button id="btn-resume" class="btn primary">Resume</button>
+    <button id="btn-restart" class="btn">Restart match</button>
+    <button id="btn-quit" class="btn ghost">Main menu</button>
+  </div>
+</div>
+
+<!-- Match end -->
+<div id="matchend" class="screen hidden">
+  <h2 id="winner-text">FERRO WINS THE MATCH</h2>
+  <p id="score-text" class="score">3 — 0</p>
+  <div class="btn-col">
+    <button id="btn-rematch" class="btn primary">Rematch</button>
+    <button id="btn-menu2" class="btn ghost">Main menu</button>
+  </div>
+</div>
+
+<div id="load-error" class="hidden"></div>
+
+<script type="module" src="game.js"></script>
+</body>
+</html>

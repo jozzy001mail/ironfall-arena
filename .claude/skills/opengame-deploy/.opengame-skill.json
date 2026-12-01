@@ -1,0 +1,22 @@
+{
+  "name": "opengame-deploy",
+  "digest": "ce018ea6cefc01eb2d206d13f5349da0e91c967726ea0ece16fc3bfcc30ffbad",
+  "files": [
+    {
+      "path": "SKILL.md",
+      "sha256": "3d13899cb1c696c72f17db17469471c963159bbcc38e8bd3ac1bcf0dbb1a4f50"
+    },
+    {
+      "path": "references/json-events.md",
+      "sha256": "69de8818e18c6c284b9d03f0f664e607da6c81f88c4b7d48fbdfc223486c833f"
+    },
+    {
+      "path": "references/manifest.md",
+      "sha256": "c48230590f39a82b4d2583651e0e06119f397807a79b53bc6ec13ff0ecb268d0"
+    },
+    {
+      "path": "references/packaging.md",
+      "sha256": "20fb37b9a8d1bb2ae72e96c233d3df8cd4338e3d32c8ba8d923caf1280738431"
+    }
+  ]
+}

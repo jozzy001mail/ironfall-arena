@@ -1,0 +1,14 @@
+{
+  "name": "opengame-router",
+  "digest": "2e1da9a5bad508f175e6d541bb2f4845705e248c8d2dd4d90ba565d4b5e2371e",
+  "files": [
+    {
+      "path": "SKILL.md",
+      "sha256": "79842ed9b5bba864be4386724ed65550cb4e228dd67dc54136f70807d95b307e"
+    },
+    {
+      "path": "references/process.md",
+      "sha256": "a6f05ed2280c37bad58480aede468ed1ca8202f78707e5aadc4089d821fa09ee"
+    }
+  ]
+}
