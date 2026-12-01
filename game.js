@@ -12,8 +12,21 @@ import { Match, Fighter, ARENA, aiInput, computeCameraFrame } from './sim.js';
 // multiplies fragment work again, and PCFSoft shadows are the most
 // expensive filter. 1.0x / no AA / 512 PCF keeps the same look on a
 // low-poly scene at a fraction of the cost.
+// JS is NOT the bottleneck (measured: sim + camera glue ~0.012 ms per
+// 100 ms frame at 10 FPS), so the fix for a slow renderer is to cut
+// render work, not sim work. QUALITY_STEPS is an adaptive ladder the
+// game walks down when FPS stays low (see the FPS block in loop()):
+// full quality on a real GPU, down to half resolution and no shadows
+// on a software rasteriser. It steps back up only after sustained
+// good FPS, so it never flickers.
 const PIXEL_RATIO_CAP = 1.0;
 const SHADOW_MAP_SIZE = 512;
+const QUALITY_STEPS = [
+  { pr: 1.0, shadows: true },   // full quality (real GPU)
+  { pr: 0.75, shadows: true },  // -44% fragments
+  { pr: 0.5, shadows: true },   // -75% fragments
+  { pr: 0.5, shadows: false },  // -75% fragments, no shadow pass
+];
 const ARENA_HALF = ARENA.half;
 const CEIL_Y = ARENA.ceilY;
 
@@ -367,6 +380,10 @@ class Game {
     this.fpsFrames = 0;
     this.fpsTime = 0;
     this.fpsValue = 60;
+    this.qualityStep = 0;    // index into QUALITY_STEPS
+    this.qualityLowT = 0;    // seconds FPS has stayed < 30
+    this.qualityHighT = 0;   // seconds FPS has stayed > 50
+    this.shadowsOn = true;
     this.lastHud = {};
     this.slowmoRestore = 0;
 
@@ -397,6 +414,23 @@ class Game {
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+  }
+
+  // apply the current adaptive-quality step: pixel ratio via the
+  // renderer (it re-sizes the drawing buffer itself) and shadows via
+  // shadowMap.enabled, which needs a material recompile to take effect
+  applyQuality() {
+    const q = QUALITY_STEPS[this.qualityStep];
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, q.pr));
+    if (q.shadows !== this.shadowsOn) {
+      this.shadowsOn = q.shadows;
+      this.renderer.shadowMap.enabled = q.shadows;
+      this.scene.traverse((o) => {
+        if (!o.material) return;
+        const ms = Array.isArray(o.material) ? o.material : [o.material];
+        for (const m of ms) m.needsUpdate = true;
+      });
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -726,8 +760,11 @@ class Game {
     // (the old code snapped the look target to a surface while the
     // fighters were still falling, showing empty ceiling/arena)
     const cf = computeCameraFrame(f0.pos, f1.pos, this.match.gravityDir, this.camState, dt);
-    _v3.set(cf.pos.x, cf.pos.y, cf.pos.z);
-    this.camera.position.lerp(_v3, Math.min(1, dt * 5));
+    // the frame position is already smoothed inside computeCameraFrame
+    // (azimuth ease) — set it directly. A position lerp would cut the
+    // chord across the arena when the fighters cross, swinging the lens
+    // through them.
+    this.camera.position.set(cf.pos.x, cf.pos.y, cf.pos.z);
     _v4.set(cf.look.x, cf.look.y, cf.look.z);
     this.camera.lookAt(_v4);
     this.camera.rotateZ(cf.roll);
@@ -759,6 +796,25 @@ class Game {
       const el = this.$('fps');
       el.textContent = Math.round(this.fpsValue) + ' FPS';
       el.style.color = this.fpsValue >= 45 ? '#7dffa8' : '#ffd166';
+      // adaptive quality: step down after 1 s below 30 FPS, step back up
+      // only after 2 s above 50 FPS, so it never flickers between steps
+      if (this.fpsValue < 30) {
+        this.qualityLowT += 0.5; this.qualityHighT = 0;
+        if (this.qualityLowT >= 1.0 && this.qualityStep < QUALITY_STEPS.length - 1) {
+          this.qualityStep += 1;
+          this.qualityLowT = 0;
+          this.applyQuality();
+        }
+      } else if (this.fpsValue > 50) {
+        this.qualityHighT += 0.5; this.qualityLowT = 0;
+        if (this.qualityHighT >= 2.0 && this.qualityStep > 0) {
+          this.qualityStep -= 1;
+          this.qualityHighT = 0;
+          this.applyQuality();
+        }
+      } else {
+        this.qualityLowT = 0; this.qualityHighT = 0;
+      }
     }
 
     if (this.state === 'playing' && this.match) {

@@ -499,20 +499,37 @@ export function computeCameraFrame(p0, p1, gravityDir, state, dt) {
   const midY = (p0.y + p1.y) / 2;
   const midZ = (p0.z + p1.z) / 2;
   const up = gravityDir > 0 ? 1 : -1;
-  // camera sits behind fighter 0, away from the midpoint (XZ only)
-  let dx = p0.x - midX, dz = p0.z - midZ;
-  const len = Math.hypot(dx, dz);
-  if (len < 0.1) { dx = 0; dz = 1; } else { dx /= len; dz /= len; }
+  // desired azimuth: behind fighter 0, away from the midpoint
+  const dx = p0.x - midX, dz = p0.z - midZ;
+  const az = Math.atan2(dx, dz);
+  // ease the azimuth along the circle (shortest arc) instead of cutting
+  // straight across: the old position lerp swung the camera THROUGH the
+  // fighters when they crossed, and at the fighters' own height a fighter
+  // could pass within a unit of the lens (NDC off the chart). The azimuth
+  // ease is the smoothing — the returned position is final, do NOT lerp it.
+  if (state.az === undefined) state.az = az;
+  let d = az - state.az;
+  while (d > Math.PI) d -= Math.PI * 2;
+  while (d < -Math.PI) d += Math.PI * 2;
+  state.az += d * Math.min(1, dt * 5);
+  // pull back as the fighters separate, so a wide split still fits the
+  // frame and the lens keeps clearance (dist - sep/2) from the near fighter
+  const sep = Math.hypot(p0.x - p1.x, p0.z - p1.z);
+  const dist = 8.5 + Math.min(10, Math.max(0, sep - 5) * 0.75);
   const pos = {
-    x: clamp(p0.x + dx * 8.5, -ARENA.half + 2, ARENA.half - 2),
-    // sky side of the fighters, clamped inside the arena so the camera
-    // never ends up outside the room looking through the ceiling/floor
-    y: clamp(midY + up * 5.2, 2.0, ARENA.ceilY - 2.0),
-    z: clamp(p0.z + dz * 8.5, -ARENA.half + 2, ARENA.half - 2),
+    x: clamp(midX + Math.sin(state.az) * dist, -ARENA.half + 2, ARENA.half - 2),
+    // near the fighters' body-centre height, NOT 5 units toward the sky:
+    // a steep look up/down after a flip maps the fighters' depth
+    // separation onto vertical screen space and pushes the near fighter
+    // out of the frame (the re-test's "diagonal tilt" was this framing
+    // split, not the roll — the roll itself settles in ~1 s). A near-level
+    // view keeps both fighters framed at any separation.
+    y: clamp(midY + up * 3.0, 2.0, ARENA.ceilY - 2.0),
+    z: clamp(midZ + Math.cos(state.az) * dist, -ARENA.half + 2, ARENA.half - 2),
   };
   // look at the fighters' body centre, where they actually are right now
   const look = { x: midX, y: midY + up * 1.15, z: midZ };
   const rollTarget = up < 0 ? Math.PI : 0;
-  state.roll += (rollTarget - state.roll) * Math.min(1, dt * 4);
+  state.roll += (rollTarget - state.roll) * Math.min(1, dt * 5);
   return { pos, look, roll: state.roll };
 }
