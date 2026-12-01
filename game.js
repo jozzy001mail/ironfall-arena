@@ -2,13 +2,18 @@
 // Binds to the headless-safe simulation in sim.js.
 // Three.js is vendored locally (three.module.js) — no CDN, no network.
 import * as THREE from './three.module.js';
-import { Match, Fighter, ARENA, aiInput } from './sim.js';
+import { Match, Fighter, ARENA, aiInput, computeCameraFrame } from './sim.js';
 
 // ---------------------------------------------------------------------------
 // Config
 // ---------------------------------------------------------------------------
-const PIXEL_RATIO_CAP = 1.5;
-const SHADOW_MAP_SIZE = 1024;
+// Render-cost caps. The cloud browser is software-rendered, so fragment
+// cost dominates: a 1.5x pixel ratio is 2.25x the pixels of 1080p, MSAA
+// multiplies fragment work again, and PCFSoft shadows are the most
+// expensive filter. 1.0x / no AA / 512 PCF keeps the same look on a
+// low-poly scene at a fraction of the cost.
+const PIXEL_RATIO_CAP = 1.0;
+const SHADOW_MAP_SIZE = 512;
 const ARENA_HALF = ARENA.half;
 const CEIL_Y = ARENA.ceilY;
 
@@ -277,16 +282,32 @@ class ParticlePool {
   }
 }
 
+// Press queue — keydown events are queued so a quick tap that starts and
+// ends between two rendered frames is not lost. At 7-13 FPS a frame is
+// 75-140 ms, longer than a tap, so the old level-edge check ate most
+// attack/jump/dash presses. Edge actions consume one queued press.
+export class PressQueue {
+  constructor() { this.counts = {}; }
+  press(code) { this.counts[code] = Math.min(3, (this.counts[code] || 0) + 1); }
+  consume(code) {
+    if ((this.counts[code] || 0) > 0) { this.counts[code]--; return true; }
+    return false;
+  }
+  clear() { this.counts = {}; }
+}
+
+const ZERO_INPUT = Object.freeze({ mx: 0, mz: 0, jump: false, light: false, heavy: false, block: false, dash: false, flip: false });
+
 // ---------------------------------------------------------------------------
 // Game
 // ---------------------------------------------------------------------------
 class Game {
   constructor() {
     this.canvas = document.getElementById('game');
-    this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: true, powerPreference: 'high-performance' });
+    this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: false, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, PIXEL_RATIO_CAP));
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05;
@@ -338,8 +359,8 @@ class Game {
     this.mode = 'cpu';
     this.difficulty = 'normal';
     this.state = 'menu';           // menu | playing | paused | over
-    this.camRoll = 0;              // camera roll, 0 or PI, animated on flip
-    this.camRollTarget = 0;
+    this.camState = { roll: 0 };   // smoothed camera roll (see computeCameraFrame)
+    this.pressQueue = new PressQueue();
     this.fovKick = 0;
     this.keys = {};
     this.prevKeys = {};
@@ -397,6 +418,7 @@ class Game {
             this.showToast(m ? 'Sound muted' : 'Sound on');
           }
           if (e.code === 'Enter' && this.state === 'menu') this.startMatch('cpu', this.difficulty);
+          this.pressQueue.press(e.code);
         }
         this.keys[e.code] = true;
       } else {
@@ -405,7 +427,7 @@ class Game {
     };
     window.addEventListener('keydown', track);
     window.addEventListener('keyup', track);
-    window.addEventListener('blur', () => { this.keys = {}; });
+    window.addEventListener('blur', () => { this.keys = {}; this.pressQueue.clear(); });
   }
 
   // camera-relative move vector from a key set
@@ -426,7 +448,12 @@ class Game {
     return { mx: _v3.x, mz: _v3.z };
   }
 
-  edge(code) { return !!this.keys[code] && !this.prevKeys[code]; }
+  edge(code) {
+    // a queued press first (survives a tap that fell between frames),
+    // then the classic level edge for a key held across frames
+    if (this.pressQueue.consume(code)) return true;
+    return !!this.keys[code] && !this.prevKeys[code];
+  }
 
   readInputs() {
     const p1move = this.moveVec('KeyW', 'KeyS', 'KeyA', 'KeyD');
@@ -494,7 +521,8 @@ class Game {
     this.match = new Match({ mode, difficulty });
     this.match.startRound();
     this.state = 'playing';
-    this.camRoll = 0; this.camRollTarget = 0;
+    this.camState = { roll: 0 };
+    this.pressQueue.clear();
     this.showScreen(null);
     this.setNames();
     // the roundStart event banners ROUND 1 and rings the bell
@@ -510,6 +538,7 @@ class Game {
   pauseGame() {
     if (this.state !== 'playing') return;
     this.state = 'paused';
+    this.pressQueue.clear();
     this.showScreen('pause');
   }
 
@@ -517,12 +546,14 @@ class Game {
     if (this.state !== 'paused') return;
     this.state = 'playing';
     this.showScreen(null);
+    this.pressQueue.clear();
     this.prevKeys = { ...this.keys };
   }
 
   toMenu() {
     this.state = 'menu';
     this.match = null;
+    this.pressQueue.clear();
     this.showScreen('menu');
   }
 
@@ -600,7 +631,6 @@ class Game {
         this.shockT = 0.7;
         this.shock.position.y = this.match.gravityDir > 0 ? 0.05 : CEIL_Y - 0.05;
         this.flipParticles.burst(0, CEIL_Y / 2, 0, 60, 9, 4);
-        this.camRollTarget = this.match.gravityDir < 0 ? Math.PI : 0;
       } else if (ev.type === 'ko') {
         this.banner('K.O.!', 1200);
         AudioSys.ko();
@@ -688,31 +718,19 @@ class Game {
       const r = 20;
       this.camera.position.set(Math.sin(t) * r, 10, Math.cos(t) * r);
       this.camera.lookAt(0, 4, 0);
-      this.camera.rotateZ(this.camRoll);
       return;
     }
     const f0 = this.match.fighters[0];
     const f1 = this.match.fighters[1];
-    const up = this.match.gravityDir > 0 ? 1 : -1;
-    // midpoint between fighters
-    _v1.addVectors(f0.pos, f1.pos).multiplyScalar(0.5);
-    // camera behind P1, offset opposite the midpoint direction, above the current surface
-    _v2.copy(f0.pos).sub(_v1);
-    _v2.y = 0;
-    if (_v2.lengthSq() < 0.01) _v2.set(0, 0, 1);
-    _v2.normalize();
-    _v3.copy(f0.pos).addScaledVector(_v2, 8.5);
-    _v3.y = (up > 0 ? 5.2 : CEIL_Y - 5.2);
-    // clamp inside the arena view
-    _v3.x = clamp(_v3.x, -ARENA_HALF + 2, ARENA_HALF - 2);
-    _v3.z = clamp(_v3.z, -ARENA_HALF + 2, ARENA_HALF - 2);
+    // camera frame tracks the fighters' actual midpoint through a flip
+    // (the old code snapped the look target to a surface while the
+    // fighters were still falling, showing empty ceiling/arena)
+    const cf = computeCameraFrame(f0.pos, f1.pos, this.match.gravityDir, this.camState, dt);
+    _v3.set(cf.pos.x, cf.pos.y, cf.pos.z);
     this.camera.position.lerp(_v3, Math.min(1, dt * 5));
-    _v4.copy(_v1);
-    _v4.y = up > 0 ? 1.6 : CEIL_Y - 1.6;
+    _v4.set(cf.look.x, cf.look.y, cf.look.z);
     this.camera.lookAt(_v4);
-    // roll with gravity
-    this.camRoll += (this.camRollTarget - this.camRoll) * Math.min(1, dt * 3.2);
-    this.camera.rotateZ(this.camRoll);
+    this.camera.rotateZ(cf.roll);
     // fov kick on dash
     const wantKick = (f0.dashT > 0 || f1.dashT > 0) ? 5 : 0;
     this.fovKick += (wantKick - this.fovKick) * Math.min(1, dt * 8);
@@ -744,16 +762,20 @@ class Game {
     }
 
     if (this.state === 'playing' && this.match) {
-      const [in0, in1] = this.readInputs();
+      // inputs are only read while actually fighting: a press queued
+      // during the intro / round-end banner is kept for the next round
+      // instead of being consumed and lost
+      const fighting = this.match.phase === 'fight';
+      const [in0, in1] = fighting ? this.readInputs() : [ZERO_INPUT, ZERO_INPUT];
       this.acc += frameDt;
       const step = 1 / 60;
       let n = 0;
-      while (this.acc >= step && n < 3) {
+      while (this.acc >= step && n < 5) {
         this.match.update(step, in0, in1);
         this.acc -= step;
         n++;
       }
-      if (n === 3) this.acc = 0;
+      if (n === 5) this.acc = 0;
       this.prevKeys = { ...this.keys };
       this.drainEvents();
       this.syncFighter(0, frameDt);
@@ -789,12 +811,18 @@ class Game {
   }
 }
 
-// boot: draw the first frame immediately, no network, no login
-try {
-  const game = new Game();
-  window.__ironfall = game;
-} catch (err) {
-  document.getElementById('load-error').classList.remove('hidden');
-  document.getElementById('load-error').textContent = 'Could not start the game: ' + err.message;
-  console.error(err);
+// boot: draw the first frame immediately, no network, no login.
+// Guarded so the module can be imported headlessly (tests import
+// PressQueue without a DOM).
+if (typeof document !== 'undefined' && typeof window !== 'undefined') {
+  try {
+    const game = new Game();
+    window.__ironfall = game;
+  } catch (err) {
+    try {
+      document.getElementById('load-error').classList.remove('hidden');
+      document.getElementById('load-error').textContent = 'Could not start the game: ' + err.message;
+    } catch (_) { /* no DOM to report to */ }
+    console.error(err);
+  }
 }

@@ -104,6 +104,10 @@ export class Fighter {
       this.attack.t += dt;
       if (this.attack.t >= this.attack.dur) this.attack = null;
     }
+    // track the foe during the attack windup: a fighter cannot turn
+    // without moving, so without this a point-blank swing whiffs purely
+    // because the foe strafed (the AI already faceFoes every frame)
+    if (this.attack && !this.attack.didHit && foe) this.faceFoe(foe);
 
     // --- block (only while grounded, not attacking, not stunned) ---
     this.blocking = !!input.block && this.onGround && !attacking && !stunned;
@@ -207,8 +211,10 @@ export class Fighter {
 
     // --- attacks ---
     if (!stunned && !attacking) {
-      if (input.light) this.startAttack('light');
-      else if (input.heavy) this.startAttack('heavy');
+      // face the foe as the swing starts: a fighter cannot turn without
+      // moving, so an attack must aim itself (as the AI's faceFoe does)
+      if (input.light) { if (foe) this.faceFoe(foe); this.startAttack('light'); }
+      else if (input.heavy) { if (foe) this.faceFoe(foe); this.startAttack('heavy'); }
     }
     if (this.attack && !this.attack.didHit && this.attack.t >= this.attack.hitAt) {
       this.attack.didHit = true;
@@ -235,12 +241,16 @@ export class Fighter {
     _v2.copy(foe.pos).sub(this.pos);
     const dist = Math.hypot(_v2.x, _v2.z);
     if (dist > ATTACK_RANGE) return;
-    // must be roughly facing the foe
-    const ang = Math.atan2(_v2.x, _v2.z);
-    let d = ang - this.yaw;
-    while (d > Math.PI) d -= Math.PI * 2;
-    while (d < -Math.PI) d += Math.PI * 2;
-    if (Math.abs(d) > ATTACK_ARC) return;
+    // at point-blank overlap the direction to the foe is meaningless
+    // (a hair's move flips it 180 deg), so a swing there cannot miss
+    if (dist >= 0.6) {
+      // must be roughly facing the foe
+      const ang = Math.atan2(_v2.x, _v2.z);
+      let d = ang - this.yaw;
+      while (d > Math.PI) d -= Math.PI * 2;
+      while (d < -Math.PI) d += Math.PI * 2;
+      if (Math.abs(d) > ATTACK_ARC) return;
+    }
     const kind = this.attack.kind;
     const dmg = (kind === 'light' ? LIGHT_DMG : HEAVY_DMG) * (this._dmgMul || 1);
     foe.takeHit(dmg, this, { kind });
@@ -475,4 +485,34 @@ export class Match {
       this.events.push({ type: 'roundEnd', winner: winnerIdx });
     }
   }
+}
+
+// --- Camera frame (pure, headless-testable) ---------------------------------
+// Where the camera should be and look, given the fighters' positions and the
+// gravity direction. The camera stays on the sky side of the fighters and
+// looks at their body centre, so it tracks them through a gravity flip
+// instead of snapping to a surface while they are still falling.
+// state: { roll } — mutated (smoothed roll, radians).
+// Returns { pos: {x,y,z}, look: {x,y,z}, roll }.
+export function computeCameraFrame(p0, p1, gravityDir, state, dt) {
+  const midX = (p0.x + p1.x) / 2;
+  const midY = (p0.y + p1.y) / 2;
+  const midZ = (p0.z + p1.z) / 2;
+  const up = gravityDir > 0 ? 1 : -1;
+  // camera sits behind fighter 0, away from the midpoint (XZ only)
+  let dx = p0.x - midX, dz = p0.z - midZ;
+  const len = Math.hypot(dx, dz);
+  if (len < 0.1) { dx = 0; dz = 1; } else { dx /= len; dz /= len; }
+  const pos = {
+    x: clamp(p0.x + dx * 8.5, -ARENA.half + 2, ARENA.half - 2),
+    // sky side of the fighters, clamped inside the arena so the camera
+    // never ends up outside the room looking through the ceiling/floor
+    y: clamp(midY + up * 5.2, 2.0, ARENA.ceilY - 2.0),
+    z: clamp(p0.z + dz * 8.5, -ARENA.half + 2, ARENA.half - 2),
+  };
+  // look at the fighters' body centre, where they actually are right now
+  const look = { x: midX, y: midY + up * 1.15, z: midZ };
+  const rollTarget = up < 0 ? Math.PI : 0;
+  state.roll += (rollTarget - state.roll) * Math.min(1, dt * 4);
+  return { pos, look, roll: state.roll };
 }
