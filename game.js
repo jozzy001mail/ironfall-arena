@@ -2,7 +2,7 @@
 // Binds to the headless-safe simulation in sim.js.
 // Three.js is vendored locally (three.module.js) — no CDN, no network.
 import * as THREE from './three.module.js';
-import { Match, Fighter, ARENA, aiInput, computeCameraFrame } from './sim.js';
+import { Match, Fighter, ARENA, aiInput, computeCameraFrame, updateQuality } from './sim.js';
 
 // ---------------------------------------------------------------------------
 // Config
@@ -372,7 +372,7 @@ class Game {
     this.mode = 'cpu';
     this.difficulty = 'normal';
     this.state = 'menu';           // menu | playing | paused | over
-    this.camState = { roll: 0 };   // smoothed camera roll (see computeCameraFrame)
+    this.camState = {};   // eased azimuth + up factor (see computeCameraFrame)
     this.pressQueue = new PressQueue();
     this.fovKick = 0;
     this.keys = {};
@@ -380,9 +380,7 @@ class Game {
     this.fpsFrames = 0;
     this.fpsTime = 0;
     this.fpsValue = 60;
-    this.qualityStep = 0;    // index into QUALITY_STEPS
-    this.qualityLowT = 0;    // seconds FPS has stayed < 30
-    this.qualityHighT = 0;   // seconds FPS has stayed > 50
+    this.qualityState = { step: 0, lowT: 0, highT: 0 }; // adaptive-quality ladder state (see updateQuality in sim.js)
     this.shadowsOn = true;
     this.lastHud = {};
     this.slowmoRestore = 0;
@@ -420,7 +418,7 @@ class Game {
   // renderer (it re-sizes the drawing buffer itself) and shadows via
   // shadowMap.enabled, which needs a material recompile to take effect
   applyQuality() {
-    const q = QUALITY_STEPS[this.qualityStep];
+    const q = QUALITY_STEPS[this.qualityState.step];
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, q.pr));
     if (q.shadows !== this.shadowsOn) {
       this.shadowsOn = q.shadows;
@@ -555,7 +553,7 @@ class Game {
     this.match = new Match({ mode, difficulty });
     this.match.startRound();
     this.state = 'playing';
-    this.camState = { roll: 0 };
+    this.camState = {};
     this.pressQueue.clear();
     this.showScreen(null);
     this.setNames();
@@ -768,11 +766,13 @@ class Game {
     _v4.set(cf.look.x, cf.look.y, cf.look.z);
     this.camera.lookAt(_v4);
     this.camera.rotateZ(cf.roll);
-    // fov kick on dash
+    // fov: base from the camera frame (widens at wide splits so both
+    // fighters fit) + kick on dash
     const wantKick = (f0.dashT > 0 || f1.dashT > 0) ? 5 : 0;
     this.fovKick += (wantKick - this.fovKick) * Math.min(1, dt * 8);
-    if (Math.abs(this.fovKick) > 0.05) {
-      this.camera.fov = 58 + this.fovKick;
+    const targetFov = cf.fov + this.fovKick;
+    if (Math.abs(targetFov - this.camera.fov) > 0.05) {
+      this.camera.fov = targetFov;
       this.camera.updateProjectionMatrix();
     }
   }
@@ -794,26 +794,14 @@ class Game {
       this.fpsValue = this.fpsFrames / this.fpsTime;
       this.fpsFrames = 0; this.fpsTime = 0;
       const el = this.$('fps');
-      el.textContent = Math.round(this.fpsValue) + ' FPS';
+      // the Q step is shown so a step-down is verifiable on sight, not
+      // just from the picture getting softer
+      el.textContent = Math.round(this.fpsValue) + ' FPS · Q' + this.qualityState.step;
       el.style.color = this.fpsValue >= 45 ? '#7dffa8' : '#ffd166';
-      // adaptive quality: step down after 1 s below 30 FPS, step back up
-      // only after 2 s above 50 FPS, so it never flickers between steps
-      if (this.fpsValue < 30) {
-        this.qualityLowT += 0.5; this.qualityHighT = 0;
-        if (this.qualityLowT >= 1.0 && this.qualityStep < QUALITY_STEPS.length - 1) {
-          this.qualityStep += 1;
-          this.qualityLowT = 0;
-          this.applyQuality();
-        }
-      } else if (this.fpsValue > 50) {
-        this.qualityHighT += 0.5; this.qualityLowT = 0;
-        if (this.qualityHighT >= 2.0 && this.qualityStep > 0) {
-          this.qualityStep -= 1;
-          this.qualityHighT = 0;
-          this.applyQuality();
-        }
-      } else {
-        this.qualityLowT = 0; this.qualityHighT = 0;
+      // adaptive quality decision lives in sim.js (pure, headless-tested):
+      // step down after ~1 s below 45 FPS, back up only after ~3 s above 55
+      if (updateQuality(this.fpsValue, this.qualityState, QUALITY_STEPS.length - 1)) {
+        this.applyQuality();
       }
     }
 

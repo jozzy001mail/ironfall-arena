@@ -487,49 +487,198 @@ export class Match {
   }
 }
 
+// --- Adaptive render-quality ladder (pure, headless-testable) ----------------
+// q: { step, lowT, highT } — mutated in place. Returns true when the step
+// changed (caller applies it via applyQuality).
+// Step down after ~1 s below 45 FPS (the jam's 45 FPS bar and the HUD's
+// own good/bad line); step back up only after ~3 s above 55 FPS, so it
+// never flickers. The 45-55 band only DECAYS the low timer instead of
+// resetting it: the old rule stepped down only below 30 FPS and reset the
+// low timer on any window at 30+ FPS, so a marginal 32-55 FPS run on a
+// software rasteriser never stepped down at all.
+export function updateQuality(fps, q, maxStep) {
+  if (fps < 45) {
+    q.lowT += 0.5; q.highT = 0;
+    if (q.lowT >= 1.0 && q.step < maxStep) {
+      q.step += 1; q.lowT = 0; return true;
+    }
+  } else if (fps > 55) {
+    q.highT += 0.5;
+    q.lowT = Math.max(0, q.lowT - 0.25);
+    if (q.highT >= 3.0 && q.step > 0) {
+      q.step -= 1; q.highT = 0; return true;
+    }
+  } else {
+    q.lowT = Math.max(0, q.lowT - 0.25);
+    q.highT = 0;
+  }
+  return false;
+}
+
 // --- Camera frame (pure, headless-testable) ---------------------------------
 // Where the camera should be and look, given the fighters' positions and the
 // gravity direction. The camera stays on the sky side of the fighters and
 // looks at their body centre, so it tracks them through a gravity flip
 // instead of snapping to a surface while they are still falling.
-// state: { roll } — mutated (smoothed roll, radians).
+// state: { az, upSmooth } — mutated (eased azimuth, eased up factor).
 // Returns { pos: {x,y,z}, look: {x,y,z}, roll }.
 export function computeCameraFrame(p0, p1, gravityDir, state, dt) {
   const midX = (p0.x + p1.x) / 2;
   const midY = (p0.y + p1.y) / 2;
   const midZ = (p0.z + p1.z) / 2;
-  const up = gravityDir > 0 ? 1 : -1;
-  // desired azimuth: behind fighter 0, away from the midpoint
-  const dx = p0.x - midX, dz = p0.z - midZ;
-  const az = Math.atan2(dx, dz);
+  const upTarget = gravityDir > 0 ? 1 : -1;
+  // THE CAMERA NEVER ROLLS. Its up-vector stays world-up (level) through
+  // the whole flip: the old build rolled the camera 180 deg on a flip
+  // (roll target PI) and the transition swept through diagonal angles —
+  // the re-test's ~20-30 deg tilt. What flips is the world (fighters
+  // stand on the ceiling, upside down in frame); the camera stays level
+  // and glides to the other side. Ease the up factor so the camera
+  // height sweeps across the flip (~1 s, in step with the fighters'
+  // fall) instead of teleporting 6 units the frame gravity reverses.
+  if (state.upSmooth === undefined) state.upSmooth = upTarget;
+  state.upSmooth += (upTarget - state.upSmooth) * Math.min(1, dt * 3);
+  const up = state.upSmooth;
+  // separation axis (fighter 0 -> fighter 1) on XZ
+  const sepX = p1.x - p0.x, sepZ = p1.z - p0.z;
+  const sep = Math.hypot(sepX, sepZ);
+  const sx = sep > 0.01 ? sepX / sep : 0;
+  const sz = sep > 0.01 ? sepZ / sep : 1;
+  // SIDE-ON BLEND. Behind fighter 0 (camera looking along the separation
+  // axis) the near fighter is (dist - sep/2) from the lens — at a wide
+  // split the arena wall caps the distance and the near fighter ends up
+  // a unit from the lens, out of frame (round-3 probe: worst NDC 5.45 at
+  // sep 28). So as the split widens the camera swings side-on, where the
+  // separation maps to horizontal screen space (the wide axis) and both
+  // fighters fit: 0 = behind fighter 0, 1 = fully side-on.
+  const sideW = clamp((sep - 10) / 12, 0, 1);
+  // pull back as the fighters separate. Behind, the lens needs clearance
+  // (dist - sep/2) from the near fighter; side-on it needs only the
+  // horizontal span, so the clearance blends down with the angle.
+  const clearance = 6 * (1 - sideW) + 2 * sideW;
+  const wantDist = Math.max(9 + Math.min(12, Math.max(0, sep - 4) * 0.9), sep / 2 + clearance);
+  // room in a direction from the midpoint before hitting the camera
+  // square (+/-15 in x/z)
+  const room = (nx, nz) => {
+    let m = Infinity;
+    if (Math.abs(nx) > 1e-6) m = Math.min(m, nx > 0 ? (ARENA.half - 2 - midX) / nx : (-ARENA.half + 2 - midX) / nx);
+    if (Math.abs(nz) > 1e-6) m = Math.min(m, nz > 0 ? (ARENA.half - 2 - midZ) / nz : (-ARENA.half + 2 - midZ) / nz);
+    return m;
+  };
+  // --- desired offset direction ---
+  let dx, dz;
+  if (sep >= 2) {
+    // side direction: perpendicular to the separation axis. Pick the side
+    // with more room (re-picked freely while side-on weight is ~0, latched
+    // with hysteresis once it matters, so it never flickers).
+    const nPos = [-sz, sx], nNeg = [sz, -sx];
+    const roomPos = room(nPos[0], nPos[1]);
+    const roomNeg = room(nNeg[0], nNeg[1]);
+    if (state.side === undefined || sideW < 0.05) {
+      state.side = roomPos >= roomNeg ? 1 : -1;
+    } else if (sideW > 0.3) {
+      const cur = state.side > 0 ? roomPos : roomNeg;
+      const other = state.side > 0 ? roomNeg : roomPos;
+      if (other > cur + 4) state.side = -state.side;
+    }
+    const n = state.side > 0 ? nPos : nNeg;
+    // blended camera offset direction: behind (-s) at small splits,
+    // side-on (n) at wide splits. Renormalised; the azimuth ease below
+    // swings the camera smoothly between them.
+    dx = -sx * (1 - sideW) + n[0] * sideW;
+    dz = -sz * (1 - sideW) + n[1] * sideW;
+  } else {
+    // fighters on top of each other: the separation axis is noise, so
+    // freeze the last good direction instead of spinning the camera
+    // (the old code chased a jumping target and wound the azimuth round
+    // four full turns — probe: az -24.06, camera inside a fighter).
+    const la = state.lastAz !== undefined ? state.lastAz : Math.atan2(-sx, -sz);
+    dx = Math.sin(la); dz = Math.cos(la);
+  }
+  // CENTRE BLEND. If the desired direction has no room (fighters at a
+  // wall, camera wedged a unit from the lens — probe worst frames: NDC
+  // 3.6-10.3, camera 1-2 units from the fighters), swing toward the
+  // arena centre, where the room is. Weight grows as the room runs out.
+  const dl0 = Math.hypot(dx, dz) || 1;
+  dx /= dl0; dz /= dl0;
+  let desiredAz = Math.atan2(dx, dz);
+  const cx = -midX, cz = -midZ;
+  const cl = Math.hypot(cx, cz);
+  if (cl > 0.01) {
+    const roomHere = room(dx, dz);
+    const centerW = clamp(1 - roomHere / wantDist, 0, 1);
+    if (centerW > 0) {
+      // blend ANGLES (shortest arc), not vectors: when the behind/side
+      // direction and the centre direction nearly oppose, a vector blend
+      // cancels to a garbage direction (probe: camera wedged at a wall
+      // with the fighters 2.5 units from the lens); an angle blend
+      // rotates cleanly toward the roomy side
+      const centerAz = Math.atan2(cx / cl, cz / cl);
+      let da = centerAz - desiredAz;
+      while (da > Math.PI) da -= Math.PI * 2;
+      while (da < -Math.PI) da += Math.PI * 2;
+      desiredAz += da * centerW;
+    }
+  }
+  state.lastAz = desiredAz;
   // ease the azimuth along the circle (shortest arc) instead of cutting
   // straight across: the old position lerp swung the camera THROUGH the
   // fighters when they crossed, and at the fighters' own height a fighter
   // could pass within a unit of the lens (NDC off the chart). The azimuth
   // ease is the smoothing — the returned position is final, do NOT lerp it.
-  if (state.az === undefined) state.az = az;
-  let d = az - state.az;
+  // Ease FASTER when the camera is currently wedged (no room in the eased
+  // direction) so it swings to the roomy side in ~0.15 s instead of
+  // lingering a unit from the fighters.
+  if (state.az === undefined) state.az = desiredAz;
+  const easedRoom = room(Math.sin(state.az), Math.cos(state.az));
+  const rate = easedRoom < wantDist ? 20 : 5;
+  let d = desiredAz - state.az;
   while (d > Math.PI) d -= Math.PI * 2;
   while (d < -Math.PI) d += Math.PI * 2;
-  state.az += d * Math.min(1, dt * 5);
-  // pull back as the fighters separate, so a wide split still fits the
-  // frame and the lens keeps clearance (dist - sep/2) from the near fighter
-  const sep = Math.hypot(p0.x - p1.x, p0.z - p1.z);
-  const dist = 8.5 + Math.min(10, Math.max(0, sep - 5) * 0.75);
+  state.az += d * Math.min(1, dt * rate);
+  // keep the angle bounded (it legitimately accumulates when the fighters
+  // circle, but sin/cos are periodic — normalise for sanity)
+  if (state.az > Math.PI) state.az -= Math.PI * 2;
+  else if (state.az < -Math.PI) state.az += Math.PI * 2;
+  // ray-clamp: the camera must stay inside the arena square, but clamp
+  // ALONG the azimuth ray, not per axis — the old per-axis clamp could
+  // collapse the camera onto (or past) the near fighter when the midpoint
+  // sat near a wall, putting a fighter behind the lens and out of frame.
+  const ox = Math.sin(state.az), oz = Math.cos(state.az);
+  // room() can go negative when the midpoint is already outside the
+  // camera square in the ray direction (fighters can stand at +/-16.1
+  // while the camera square is +/-15) — floor it so the camera still
+  // sits on the correct side of the midpoint, looking back at the fight.
+  const maxDist = Math.max(2, room(ox, oz));
+  const dist = Math.min(wantDist, maxDist);
+  // near-level view: the camera sits ~3 units toward the sky from the
+  // fighters' body centre. (An earlier round raised the camera when the
+  // arena could not give the wanted distance, but the probe showed that
+  // backfires when the camera is close to a compact group — it steepens
+  // the view and pushes the near fighter's feet out of frame. The
+  // side-on blend, centre blend and wide FOV now handle the close cases.)
+  const height = 3.0;
   const pos = {
-    x: clamp(midX + Math.sin(state.az) * dist, -ARENA.half + 2, ARENA.half - 2),
+    x: midX + ox * dist,
     // near the fighters' body-centre height, NOT 5 units toward the sky:
     // a steep look up/down after a flip maps the fighters' depth
     // separation onto vertical screen space and pushes the near fighter
-    // out of the frame (the re-test's "diagonal tilt" was this framing
-    // split, not the roll — the roll itself settles in ~1 s). A near-level
-    // view keeps both fighters framed at any separation.
-    y: clamp(midY + up * 3.0, 2.0, ARENA.ceilY - 2.0),
-    z: clamp(midZ + Math.cos(state.az) * dist, -ARENA.half + 2, ARENA.half - 2),
+    // out of the frame. A near-level view keeps both fighters framed at
+    // any separation (except the forced-close case above, where the
+    // height compensation above takes over).
+    y: clamp(midY + up * height, 2.0, ARENA.ceilY - 2.0),
+    z: midZ + oz * dist,
   };
   // look at the fighters' body centre, where they actually are right now
   const look = { x: midX, y: midY + up * 1.15, z: midZ };
-  const rollTarget = up < 0 ? Math.PI : 0;
-  state.roll += (rollTarget - state.roll) * Math.min(1, dt * 5);
-  return { pos, look, roll: state.roll };
+  // WIDE FOV at wide splits: the horizontal span (sep, side-on) needs a
+  // wider lens than 58 deg or the far fighter's corner clips (round-3
+  // probe: NDC 1.03 at sep 28). Sized from the span/distance ratio with
+  // a 15% margin, at the 16:9 design aspect; 58 deg otherwise.
+  // Also widen a touch mid-flip, when the bodies are tumbling toward /
+  // away from the lens — gives the sweep room instead of clipping a limb.
+  const spanNeed = ((sep / 2 + 1) / Math.max(1, dist)) * 1.15;
+  const wideFov = 2 * Math.atan(spanNeed / (16 / 9)) * 180 / Math.PI;
+  const tumbleFov = 58 + 10 * (1 - Math.abs(up));
+  const fov = Math.max(58, wideFov, tumbleFov);
+  return { pos, look, roll: 0, fov };
 }
